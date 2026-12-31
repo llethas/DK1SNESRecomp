@@ -40,6 +40,7 @@ add_executable(DonkeyKongCountrySNESRecomp
     ${SNESRECOMP_RUNNER_SOURCES}
     src/main.c
     src/dkc_update.c
+    src/dkc_achievements.c
     src/host_contract.c
     src/game_rtl.c
     src/gen_stubs.c
@@ -92,6 +93,10 @@ target_compile_definitions(DonkeyKongCountrySNESRecomp PRIVATE
     SNES_GAME_TITLE="Donkey Kong Country"
 )
 snesrecomp_target_sdl(DonkeyKongCountrySNESRecomp)
+
+# Recomp Achievements (RecompLauncher), src/dkc_achievements.c.
+add_subdirectory("${CMAKE_SOURCE_DIR}/ext/rl-achievements/sdk" "${CMAKE_BINARY_DIR}/rl_achievements" EXCLUDE_FROM_ALL)
+target_link_libraries(DonkeyKongCountrySNESRecomp PRIVATE rl_achievements)
 
 # The desktop host: launcher flow, ROM resolution, config.ini + [KeyMap],
 # window + SDL/OpenGL presenters, audio, gamepads, the save-state browser and

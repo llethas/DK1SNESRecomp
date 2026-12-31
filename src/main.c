@@ -44,6 +44,7 @@
 
 #include "config.h"
 #include "dkc_update.h"
+#include "dkc_achievements.h"
 #include <string.h>
 
 #ifdef RECOMP_LAUNCHER
@@ -177,6 +178,9 @@ static void DkcAfterConfig(void)
     DkcUpdateCheckOnStart(SNES_GAME_VERSION);
 }
 
+static void DkcRomLoaded(const uint8_t *rom, size_t size) { (void)rom; (void)size; DkcAchStart(); }
+static void DkcAfterFrame(const SnesDesktopHostFrameStats *stats) { (void)stats; DkcAchFrame(); }
+
 static const SnesDesktopHostGame kGameHost = {
     .display_name        = "Donkey Kong Country",
     .window_title        = "Donkey Kong Country",
@@ -190,6 +194,9 @@ static const SnesDesktopHostGame kGameHost = {
     .num_players         = 2,
     .shader_supported    = 1,
     .after_config        = DkcAfterConfig,
+    .on_rom_loaded       = DkcRomLoaded,
+    .after_run_frame     = DkcAfterFrame,
+    .on_shutdown         = DkcAchStop,
 #ifdef RECOMP_LAUNCHER
     .configure_launcher  = DkcConfigureLauncher,
 #endif
