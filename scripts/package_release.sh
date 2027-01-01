@@ -55,8 +55,12 @@ ROM_FILE="$(python3 "$IDENTITY_TOOL" rom_identity.txt --get rom_file)"
 ROM_SHA256="$(python3 "$IDENTITY_TOOL" rom_identity.txt --get expected_sha256)"
 ROM_CRC32="$(python3 "$IDENTITY_TOOL" rom_identity.txt --get expected_crc32)"
 
-# Windows packs carry the SNES-style menu (CMakeLists.txt, DKCMenu).
-case "$PLATFORM" in windows-*) EXTRA+=(--runtime-dir snesmenu) ;; esac
+# The updater and recomplauncher.json name releases linux-x64, not uname's
+# linux-x86_64.
+case "$PLATFORM" in linux-x86_64) PLATFORM=linux-x64 ;; esac
+
+# Windows and Linux packs carry the SNES-style menu (CMakeLists.txt, DKCMenu).
+case "$PLATFORM" in windows-*|linux-*) EXTRA+=(--runtime-dir snesmenu) ;; esac
 
 # mods/ is the catalog the build stages beside the executable, and the package
 # a netplay host transfers to a guest. Add --runtime-dir <name> for any other

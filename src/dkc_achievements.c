@@ -2,6 +2,8 @@
  * achievement list it keeps for this game can be checked every frame. The list lives on
  * recomplauncher.com: a new or corrected achievement needs no release of the game.
  * Started any other way than from RecompLauncher (no RL_SESSION), all of this does nothing.
+ * On Windows that variable is a named pipe; on Linux and macOS it is a Unix socket
+ * path. The SNES menu starts the real game as another process and must not drop it.
  *
  * Addresses in the list are offsets in the 128 KB of work RAM (0x0059F2 = $7E:59F2);
  * the cartridge's own RAM, when it has any, follows from 0x020000.

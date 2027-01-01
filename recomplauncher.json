@@ -16,7 +16,8 @@
   },
   "start": {
     "program": [
-      "DonkeyKongCountrySNESRecomp.exe"
+      "DonkeyKongCountrySNESRecomp.exe",
+      "DonkeyKongCountrySNESRecomp"
     ],
     "args": [
       "--launcher",
@@ -331,7 +332,8 @@
   ],
   "prepare": {
     "program": [
-      "DonkeyKongCountrySNESRecomp.exe"
+      "DonkeyKongCountrySNESRecomp.exe",
+      "DonkeyKongCountrySNESRecomp"
     ],
     "args": [
       "--prepare",

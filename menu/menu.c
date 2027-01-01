@@ -27,10 +27,19 @@
  *   SNESMENU_SHOTDIR=<dir>                       where shot_NN.bmp go
  *   SNESMENU_PICK=<path>                         what a file/folder dialog returns
  *   SNESMENU_SAVE=1                              let the test write the ini files */
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#define SEP "\\"
+#else
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <poll.h>
+#include "linux_util.h"
+#define SEP "/"
+#endif
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <math.h>
@@ -68,7 +77,27 @@ static bool s_test;
 static bool s_update;         /* setup again because a newer pack was installed over the game */
 static char s_version[32];
 
+#ifdef _WIN32
 static bool Exists(const char *p) { return GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES; }
+static void MakeDir(const char *p) { CreateDirectoryA(p, NULL); }
+static void OpenFolder(const char *p) { ShellExecuteA(NULL, "open", p, NULL, NULL, SW_SHOWNORMAL); }
+static void SetEnv(const char *name, const char *value) { _putenv_s(name, value); }
+#else
+static bool Exists(const char *p) { return LinuxExists(p); }
+static void MakeDir(const char *p) { mkdir(p, 0755); }
+/* The desktop's file manager, by way of xdg-open. */
+static void OpenFolder(const char *p)
+{
+    char *argv[] = {"xdg-open", (char *)p, NULL};
+    pid_t pid = LinuxSpawn(argv, NULL, -1);
+    if (pid > 0) LinuxWait(pid);
+}
+static void SetEnv(const char *name, const char *value)   /* "" removes it, as _putenv_s */
+{
+    if (value[0]) setenv(name, value, 1);
+    else unsetenv(name);
+}
+#endif
 
 /* Text from the game's code may hold UTF-8 dashes, ellipses and quotes. */
 static void Ascii(const char *in, char *out, size_t cap)
@@ -219,7 +248,7 @@ static Opt kVideo[] = {
     {"RENDERER", kCycle, &s_cfg, "Graphics", "Renderer", {"AUTO", "OPENGL"}, {"auto", "opengl"}, 2, 1,
      "WHAT DRAWS THE PICTURE. FILTERS NEED OPENGL: PICKING A FILTER SWITCHES TO IT."},
     {"FILTER", kCycle, &s_cfg, "Graphics", "Shader", {"OFF"}, {""}, 1, 0,
-     "SHADERS FROM THE GAME'S ASSETS\\SHADERS FOLDER: CRT TVS, SCANLINES, SMOOTH UPSCALERS."},
+     "SHADERS FROM THE GAME'S ASSETS" SEP "SHADERS FOLDER: CRT TVS, SCANLINES, SMOOTH UPSCALERS."},
     {"FILTER FILE", kAction, NULL, NULL, NULL, {0}, {0}, 0, kActShaderFile,
      "PRESS A TO USE A SHADER FILE OF YOUR OWN (.GLSL OR .GLSLP)."},
     {"FILTER FOLDER", kAction, NULL, NULL, NULL, {0}, {0}, 0, kActShaderFolder,
@@ -390,6 +419,18 @@ static const char *ShaderLabel(const char *rel)   /* "CRT/Geom (curved).glslp" -
     return SDL_strdup(t);
 }
 
+static void ShaderAdd(Opt *o, const char *n, const char *r)
+{
+    const char *ext = strrchr(n, '.');
+    if (!ext || (SDL_strcasecmp(ext, ".glslp") && SDL_strcasecmp(ext, ".glsl")) || o->n >= 39) return;
+    char st[700];
+    snprintf(st, sizeof st, "assets/shaders/%s", r);
+    o->store[o->n] = SDL_strdup(st);
+    o->show[o->n] = ShaderLabel(r);
+    o->n++;
+}
+
+#ifdef _WIN32
 static void ShaderScan(Opt *o, const char *dir, const char *rel)
 {
     char pat[1400];
@@ -404,16 +445,29 @@ static void ShaderScan(Opt *o, const char *dir, const char *rel)
         snprintf(sub, sizeof sub, "%s/%s", dir, n);
         snprintf(r, sizeof r, "%s%s%s", rel, rel[0] ? "/" : "", n);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { ShaderScan(o, sub, r); continue; }
-        const char *ext = strrchr(n, '.');
-        if (!ext || (SDL_strcasecmp(ext, ".glslp") && SDL_strcasecmp(ext, ".glsl")) || o->n >= 39) continue;
-        char st[700];
-        snprintf(st, sizeof st, "assets/shaders/%s", r);
-        o->store[o->n] = SDL_strdup(st);
-        o->show[o->n] = ShaderLabel(r);
-        o->n++;
+        ShaderAdd(o, n, r);
     } while (FindNextFileA(h, &fd));
     FindClose(h);
 }
+#else
+static void ShaderScan(Opt *o, const char *dir, const char *rel)
+{
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        const char *n = e->d_name;
+        if (n[0] == '.' || n[0] == '_') continue;
+        char sub[1400], r[600];
+        snprintf(sub, sizeof sub, "%s/%s", dir, n);
+        snprintf(r, sizeof r, "%s%s%s", rel, rel[0] ? "/" : "", n);
+        struct stat st;
+        if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) ShaderScan(o, sub, r);
+        else ShaderAdd(o, n, r);
+    }
+    closedir(d);
+}
+#endif
 
 static int SDLCALL ShaderCmp(void *ud, const void *a, const void *b)
 {
@@ -939,6 +993,7 @@ static int VerVal(const char *v)
     return a * 10000 + b * 100 + c;
 }
 
+#ifdef _WIN32
 static int SDLCALL CheckThread(void *ud)
 {
     (void)ud;
@@ -971,6 +1026,34 @@ static int SDLCALL CheckThread(void *ud)
     SDL_SetAtomicInt(&s_chk_state, 2);
     return 0;
 }
+#else
+static int SDLCALL CheckThread(void *ud)
+{
+    (void)ud;
+    char out[] = "/tmp/snesmenu_latest.XXXXXX", url[256];
+    int ok = 0, fd = mkstemp(out);
+    if (fd >= 0) {
+        close(fd);
+        snprintf(url, sizeof url, "https://api.github.com/repos/%s/releases/latest", g_game.repo);
+        if (LinuxDownload(url, out, 15)) {
+            size_t n = 0;
+            char *j = (char *)SDL_LoadFile(out, &n);
+            const char *t = j ? strstr(j, "\"tag_name\"") : NULL;
+            if (t && (t = strchr(t + 10, ':')) && (t = strchr(t, '"'))) {
+                int k = 0;
+                for (++t; *t && *t != '"' && k < (int)sizeof s_latest - 1; ++t) s_latest[k++] = *t;
+                s_latest[k] = 0;
+                ok = VerVal(s_latest) != 0;
+            }
+            SDL_free(j);
+        }
+        unlink(out);
+    }
+    s_chk_ok = ok;
+    SDL_SetAtomicInt(&s_chk_state, 2);
+    return 0;
+}
+#endif
 
 /* ---- file and folder dialogs (answered on another thread) ---- */
 enum { kPickRom = 100, kPickGameRom, kPickShader, kPickSave, kPickMod };
@@ -1080,6 +1163,7 @@ static void PrepLine(char *line)
     SDL_UnlockMutex(s_prep_mx);
 }
 
+#ifdef _WIN32
 static int SDLCALL PrepThread(void *ud)
 {
     (void)ud;
@@ -1121,7 +1205,7 @@ static int SDLCALL PrepThread(void *ud)
         CloseHandle(rd);
     }
     char exe[1300];
-    snprintf(exe, sizeof exe, "%sbuild\\%s", s_base, g_game.exe);
+    snprintf(exe, sizeof exe, "%sbuild" SEP "%s", s_base, g_game.exe);
     s_prep_code = code;
     if (code == 0) {     /* newer than the setup program = built from this pack, even if nothing had to compile */
         HANDLE h = CreateFileA(exe, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
@@ -1135,6 +1219,39 @@ static int SDLCALL PrepThread(void *ud)
     SDL_SetAtomicInt(&s_prep_state, code == 0 && Exists(exe) ? 2 : 3);
     return 0;
 }
+#else
+static int SDLCALL PrepThread(void *ud)
+{
+    (void)ud;
+    int fd[2], code = -1;
+    if (pipe2(fd, O_CLOEXEC) == 0) {
+        char *argv[] = {s_setup_exe, "--prepare", "--rom", s_rom, NULL};
+        pid_t pid = LinuxSpawn(argv, s_base, fd[1]);
+        close(fd[1]);
+        if (pid > 0) {
+            char buf[4096], line[512];
+            int ll = 0;
+            ssize_t got;
+            while ((got = read(fd[0], buf, sizeof buf)) > 0 || (got < 0 && errno == EINTR)) {
+                for (ssize_t i = 0; i < got; ++i) {
+                    char c = buf[i];
+                    if (c == '\n' || c == '\r') { if (ll) { line[ll] = 0; PrepLine(line); ll = 0; } }
+                    else if (ll < (int)sizeof line - 1) line[ll++] = c;
+                }
+            }
+            if (ll) { line[ll] = 0; PrepLine(line); }
+            code = LinuxWait(pid);
+        }
+        close(fd[0]);
+    }
+    char exe[1300];
+    snprintf(exe, sizeof exe, "%sbuild/%s", s_base, g_game.exe);
+    s_prep_code = code;
+    if (code == 0) utimensat(AT_FDCWD, exe, NULL, 0);   /* newer than the setup program */
+    SDL_SetAtomicInt(&s_prep_state, code == 0 && Exists(exe) ? 2 : 3);
+    return 0;
+}
+#endif
 
 /* -------------------------------------------------------------- sound ---- */
 static void Blip(float f0, float f1, int ms)
@@ -1355,19 +1472,23 @@ static void RunGame(bool classic)
     else snprintf(cmd, sizeof cmd, "\"%s\" --no-launcher%s%s%s%s", exe, resume, rom[0] ? " --rom \"" : "", rom, rom[0] ? "\"" : "");
     if (s_test) {
         char out[1100];
-        snprintf(out, sizeof out, "%s\\launch.txt", SDL_getenv("SNESMENU_SHOTDIR"));
+        snprintf(out, sizeof out, "%s" SEP "launch.txt", SDL_getenv("SNESMENU_SHOTDIR"));
         SDL_SaveFile(out, cmd, strlen(cmd));
         return;
     }
-    STARTUPINFOA si = {sizeof si};
-    PROCESS_INFORMATION pi;
     /* The game looked for an update before it opened this menu; asking again on
      * every START GAME would nag. A newer version found by CHECK NOW is the
      * exception: then the game offers it. */
     bool offer = SDL_GetAtomicInt(&s_chk_state) == 2 && s_chk_ok && VerVal(s_latest) > VerVal(s_version);
-    if (offer) _putenv_s("SNESRECOMP_UPDATE_CHECKED", "");
-    _putenv_s("SNESRECOMP_SETUP_HANDOFF", "");
-    _putenv_s("SNESRECOMP_MENU", classic ? "" : "1");   /* Ctrl+L comes back here; the classic keeps its own */
+    if (offer) SetEnv("SNESRECOMP_UPDATE_CHECKED", "");
+    SetEnv("SNESRECOMP_SETUP_HANDOFF", "");
+    SetEnv("SNESRECOMP_MENU", classic ? "" : "1");   /* Ctrl+L comes back here; the classic keeps its own */
+    /* RL_SESSION is how Recomp Achievements finds the launcher (a named pipe on
+     * Windows, a Unix socket path on Linux). Leave it alone: this process
+     * inherited it, and the game started below must inherit it too. */
+#ifdef _WIN32
+    STARTUPINFOA si = {sizeof si};
+    PROCESS_INFORMATION pi;
     if (!CreateProcessA(exe, cmd, NULL, NULL, FALSE, 0, NULL, s_gamedir, &si, &pi)) {
         char m[96];
         snprintf(m, sizeof m, "COULD NOT START THE GAME (ERROR %lu)", GetLastError());
@@ -1380,6 +1501,29 @@ static void RunGame(bool classic)
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+#else
+    char *argv[8];
+    int argc = 0;
+    argv[argc++] = exe;
+    if (classic) argv[argc++] = "--launcher";
+    else {
+        argv[argc++] = "--no-launcher";
+        if (resume[0]) { argv[argc++] = "--resume-state"; argv[argc++] = path; }
+        if (rom[0]) { argv[argc++] = "--rom"; argv[argc++] = rom; }
+    }
+    argv[argc] = NULL;
+    pid_t pid = LinuxSpawn(argv, s_gamedir, -1);
+    if (pid < 0) {
+        char m[96];
+        snprintf(m, sizeof m, "COULD NOT START THE GAME (ERROR %d)", errno);
+        Toast(m);
+        return;
+    }
+    SDL_HideWindow(s_win);
+    int status = 0;
+    while (waitpid(pid, &status, WNOHANG) == 0) { SDL_PumpEvents(); SDL_Delay(50); }
+    const int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
     if (code == kExitUpdating) { s_quit = 1; return; }
     if (code == kExitToMenu) {
         s_paused = 1;
@@ -1440,7 +1584,9 @@ static void WhoPick(const Pad *pad)
 static void SavePath(char *out, size_t cap, const char *ext)
 {
     snprintf(out, cap, "%s%s%s", s_gamedir, g_game.sram ? g_game.sram : "", ext);
+#ifdef _WIN32
     for (char *c = out; *c; ++c) if (*c == '/') *c = '\\';
+#endif
 }
 
 static bool SaveExists(void) { char p[1300]; SavePath(p, sizeof p, ""); return Exists(p); }
@@ -1450,7 +1596,7 @@ static void SaveDelete(void)
     char p[1300], b[1300];
     SavePath(p, sizeof p, "");
     SavePath(b, sizeof b, ".bak");
-    if (!s_test || SDL_getenv("SNESMENU_SAVE")) { CopyFileA(p, b, FALSE); DeleteFileA(p); }
+    if (!s_test || SDL_getenv("SNESMENU_SAVE")) { SDL_CopyFile(p, b); SDL_RemovePath(p); }
     Toast("THE SAVE IS GONE. A COPY IS IN THE SAVES FOLDER AS .BAK.");
 }
 
@@ -1464,14 +1610,15 @@ static void SaveImport(const char *src)
     void *d = SDL_LoadFile(src, &n);
     if (!d || n == 0 || n > 0x40000) { SDL_free(d); Toast("THAT FILE IS NOT A SAVE THIS GAME CAN USE."); return; }
     if (!s_test || SDL_getenv("SNESMENU_SAVE")) {
-        CreateDirectoryA(dir, NULL);
-        if (Exists(p)) CopyFileA(p, b, FALSE);
+        MakeDir(dir);
+        if (Exists(p)) SDL_CopyFile(p, b);
         SDL_SaveFile(p, d, n);
     }
     SDL_free(d);
     Toast("SAVE IMPORTED. THE OLD ONE IS KEPT AS .BAK.");
 }
 
+#ifdef _WIN32
 static void SaveLabel(char *out, size_t cap)
 {
     char p[1300];
@@ -1484,6 +1631,17 @@ static void SaveLabel(char *out, size_t cap)
     FileTimeToSystemTime(&lt, &st);
     snprintf(out, cap, "SAVED %04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
 }
+#else
+static void SaveLabel(char *out, size_t cap)
+{
+    char p[1300];
+    SavePath(p, sizeof p, "");
+    struct stat st;
+    struct tm tm;
+    if (stat(p, &st) != 0 || !localtime_r(&st.st_mtime, &tm)) { snprintf(out, cap, "NO SAVE YET"); return; }
+    strftime(out, cap, "SAVED %Y-%m-%d %H:%M", &tm);
+}
+#endif
 
 static void RestoreDefaults(void)
 {
@@ -1513,16 +1671,21 @@ static void ActSetup(int a)
     if (st == 1) return;                               /* building: wait */
     if (st == 2) { if (a == kOk || a == kPlay) { s_screen = kScrTitle; SND_OK(); } return; }
     if (st == 3 && a == kPlay) {                       /* the classic wizard can take the build tools from a zip */
+        SetEnv("SNESRECOMP_CLASSIC", "1");    /* this one time the old wizard, not this menu */
+#ifdef _WIN32
         char cmd[1300];
         STARTUPINFOA si = {sizeof si};
         PROCESS_INFORMATION pi;
         snprintf(cmd, sizeof cmd, "\"%s\" --launcher", s_setup_exe);
-        _putenv_s("SNESRECOMP_CLASSIC", "1");    /* this one time the old wizard, not this menu */
         if (!s_test && CreateProcessA(s_setup_exe, cmd, NULL, NULL, FALSE, 0, NULL, s_base, &si, &pi)) {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
             s_quit = 1;
         }
+#else
+        char *argv[] = {s_setup_exe, "--launcher", NULL};
+        if (!s_test && LinuxSpawn(argv, s_base, -1) > 0) s_quit = 1;
+#endif
         return;
     }
     if (a == kUp || a == kDown) { s_setup_row ^= 1; SND_MOVE(); return; }
@@ -1589,7 +1752,7 @@ static void ModsInit(void)
     char gx[1300];
     snprintf(gx, sizeof gx, "%s%s", s_gamedir, g_game.exe);
     if (s_mp || !s_game_id[0] || !Exists(gx)) return;   /* the catalog arrives with the build */
-    snprintf(s_mroot, sizeof s_mroot, "%smods\\preloaded", s_gamedir);
+    snprintf(s_mroot, sizeof s_mroot, "%smods" SEP "preloaded", s_gamedir);
     if (snes_mod_runtime_initialize_c(s_mroot, s_game_id, s_rom_sha)) s_mp = snes_mod_runtime_launcher_provider_c();
 #endif
 }
@@ -1714,8 +1877,12 @@ static void ActMods(int a)
             return;
         }
         if (s_row == 1 && a == kOk) {
+#ifdef _WIN32
             SHCreateDirectoryExA(NULL, s_mroot, NULL);
-            if (!s_test) ShellExecuteA(NULL, "open", s_mroot, NULL, NULL, SW_SHOWNORMAL);
+#else
+            SDL_CreateDirectory(s_mroot);
+#endif
+            if (!s_test) OpenFolder(s_mroot);
             Toast("THE MODS FOLDER OPENED.");
             SND_OK();
             return;
@@ -1852,7 +2019,7 @@ static void Act(int a)
             else snprintf(url, sizeof url, "https://buymeacoffee.com/mpolizel");
             if (s_test) {
                 char out[1100];
-                snprintf(out, sizeof out, "%s\\url.txt", SDL_getenv("SNESMENU_SHOTDIR"));
+                snprintf(out, sizeof out, "%s" SEP "url.txt", SDL_getenv("SNESMENU_SHOTDIR"));
                 SDL_SaveFile(out, url, strlen(url));
             } else SDL_OpenURL(url);
             Toast("THE PAGE OPENED IN YOUR BROWSER.");
@@ -1884,10 +2051,10 @@ static void Act(int a)
         } else if (o->cur == kActShaderFolder) {
             char dir[1300];
             snprintf(dir, sizeof dir, "%sassets", s_gamedir);
-            CreateDirectoryA(dir, NULL);
+            MakeDir(dir);
             strcat(dir, "/shaders");
-            CreateDirectoryA(dir, NULL);
-            if (!s_test) ShellExecuteA(NULL, "open", dir, NULL, NULL, SW_SHOWNORMAL);
+            MakeDir(dir);
+            if (!s_test) OpenFolder(dir);
             Toast("THE SHADERS FOLDER OPENED.");
         } else if (o->cur == kActRom) {
             static const char *const pats[] = {"*.sfc", "*.smc"};
@@ -1903,8 +2070,8 @@ static void Act(int a)
         } else if (o->cur == kActSaveFolder) {
             char dir[1300];
             snprintf(dir, sizeof dir, "%ssaves", s_gamedir);
-            CreateDirectoryA(dir, NULL);
-            if (!s_test) ShellExecuteA(NULL, "open", dir, NULL, NULL, SW_SHOWNORMAL);
+            MakeDir(dir);
+            if (!s_test) OpenFolder(dir);
             Toast("THE SAVES FOLDER OPENED.");
         }
         SND_OK();
@@ -2634,30 +2801,40 @@ static void Shot(int k)
     SDL_Surface *s = SDL_RenderReadPixels(s_ren, NULL);
     if (!s) return;
     char p[1100];
-    snprintf(p, sizeof p, "%s\\shot_%02d.bmp", SDL_getenv("SNESMENU_SHOTDIR"), k);
+    snprintf(p, sizeof p, "%s" SEP "shot_%02d.bmp", SDL_getenv("SNESMENU_SHOTDIR"), k);
     SDL_SaveBMP(s, p);
     SDL_DestroySurface(s);
 }
 
 /* A newer setup pack unpacked over the game (the updater touches the setup
  * program for this): the game in build\ is still the old version. */
+#ifdef _WIN32
 static bool Newer(const char *a, const char *b)
 {
     WIN32_FILE_ATTRIBUTE_DATA fa, fb;
     return GetFileAttributesExA(a, GetFileExInfoStandard, &fa) && GetFileAttributesExA(b, GetFileExInfoStandard, &fb) &&
            CompareFileTime(&fa.ftLastWriteTime, &fb.ftLastWriteTime) > 0;
 }
+#else
+static bool Newer(const char *a, const char *b)
+{
+    struct stat sa, sb;
+    if (stat(a, &sa) != 0 || stat(b, &sb) != 0) return false;
+    return sa.st_mtim.tv_sec != sb.st_mtim.tv_sec ? sa.st_mtim.tv_sec > sb.st_mtim.tv_sec
+                                                  : sa.st_mtim.tv_nsec > sb.st_mtim.tv_nsec;
+}
+#endif
 
 /* Where the game is: see the layouts at the top. */
 static bool ResolveLayout(void)
 {
     char p[1300], d[1300];
-    snprintf(p, sizeof p, "%sbuild\\%s", s_base, g_game.exe);
+    snprintf(p, sizeof p, "%sbuild" SEP "%s", s_base, g_game.exe);
     snprintf(d, sizeof d, "%ssnesrecomp", s_base);
     snprintf(s_setup_exe, sizeof s_setup_exe, "%s%s", s_base, g_game.exe);
     bool pack = Exists(d) && Exists(s_setup_exe);
     if (!pack) s_setup_exe[0] = 0;
-    if (Exists(p) || pack) { snprintf(s_gamedir, sizeof s_gamedir, "%sbuild\\", s_base); s_update = pack && Exists(p) && Newer(s_setup_exe, p); return pack && (!Exists(p) || s_update); }
+    if (Exists(p) || pack) { snprintf(s_gamedir, sizeof s_gamedir, "%sbuild" SEP, s_base); s_update = pack && Exists(p) && Newer(s_setup_exe, p); return pack && (!Exists(p) || s_update); }
     snprintf(s_gamedir, sizeof s_gamedir, "%s", s_base);
     return false;
 }
@@ -2669,8 +2846,25 @@ static void AfterSetup(void)
     BuildSections();
 }
 
+static bool ShiftHeld(void)
+{
+#ifdef _WIN32
+    return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+#else
+    /* SDL only knows the keyboard once a window has had focus: give it one. */
+    SDL_Window *w = SDL_CreateWindow(g_game.window, 320, 180, 0);
+    for (int i = 0; w && i < 10; ++i) { SDL_PumpEvents(); SDL_Delay(20); }
+    const bool held = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+    SDL_DestroyWindow(w);
+    return held;
+#endif
+}
+
 int main(int argc, char **argv)
 {
+#ifndef _WIN32
+    LinuxAbsolutizeSession();   /* before any chdir; the game inherits it */
+#endif
     const char *script = SDL_getenv("SNESMENU_SCRIPT");
     s_test = script && SDL_getenv("SNESMENU_SHOTDIR");
     if (s_test) SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
@@ -2679,7 +2873,7 @@ int main(int argc, char **argv)
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | (s_test ? 0 : SDL_INIT_AUDIO))) return 1;
     snprintf(s_base, sizeof s_base, "%s", SDL_GetBasePath());
     {
-        static const char sub[] = "snesmenu\\";      /* a release keeps the menu in its own folder */
+        static const char sub[] = "snesmenu" SEP;      /* a release keeps the menu in its own folder */
         size_t bl = strlen(s_base), sl = sizeof sub - 1;
         if (bl > sl && !SDL_strcasecmp(s_base + bl - sl, sub)) s_base[bl - sl] = 0;
     }
@@ -2713,7 +2907,7 @@ int main(int argc, char **argv)
     char xp[1300];
     snprintf(xp, sizeof xp, "%sextras.ini", s_gamedir);
     if (g_game.extras) {
-        _putenv_s(g_game.extras_env, xp);    /* the hack code keeps its choices beside the game */
+        SetEnv(g_game.extras_env, xp);    /* the hack code keeps its choices beside the game */
         g_game.extras(&s_gi);
         s_x = s_gi.host_extras;
         s_nx = s_gi.num_host_extras;
@@ -2727,7 +2921,7 @@ int main(int argc, char **argv)
     if (vt) { snprintf(s_version, sizeof s_version, "%.*s", (int)strcspn(vt, "\r\n"), vt); SDL_free(vt); }
     if (need_setup) s_screen = kScrSetup;
 
-    const bool direct = !s_test && !need_setup && kSystem[0].cur && !(GetAsyncKeyState(VK_SHIFT) & 0x8000);
+    const bool direct = !s_test && !need_setup && kSystem[0].cur && !ShiftHeld();
     s_win = SDL_CreateWindow(g_game.window, W, H, SDL_WINDOW_RESIZABLE | (s_test || direct ? SDL_WINDOW_HIDDEN : 0));
     s_ren = SDL_CreateRenderer(s_win, NULL);
     SDL_SetRenderVSync(s_ren, 1);

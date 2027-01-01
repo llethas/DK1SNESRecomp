@@ -25,6 +25,9 @@
  * complete list of hooks and what each is for.
  */
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "host_main.h"
 #include "game_rtl.h"
 #include "snesrecomp_rom_identity.h"  /* generated from rom_identity.txt */
@@ -47,6 +50,11 @@
 #include "dkc_achievements.h"
 #include <string.h>
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#define DKC_LINUX 1
+#include "linux_util.h"
+#endif
+
 #ifdef RECOMP_LAUNCHER
 #include "recomp_launcher.h"
 /* The host switches to OpenGL whenever a shader is selected; say so where the
@@ -54,7 +62,7 @@
 static void DkcConfigureLauncher(RecompLauncherCGameInfo *info)
 {
     info->renderer_note = "Shaders need OpenGL: choosing one switches the renderer to OpenGL.";
-#ifdef _WIN32
+#if defined(_WIN32) || defined(DKC_LINUX)
     info->host_toggle_label = "Check for updates on start";
     info->host_toggle_help =
         "Look for a newer release on GitHub when the game starts and offer to "
@@ -164,6 +172,64 @@ static int DkcOpenMenu(int argc, char **argv)
 }
 #endif
 
+#ifdef DKC_LINUX
+/* Started from a file manager or a desktop entry there is nowhere to read
+ * stderr: keep it in <exe>.log, as the Windows build does. A terminal, a pipe
+ * (RecompLauncher reads the setup's progress) or a redirect to a file stays. */
+static void DkcRedirectLogsToFile(void)
+{
+    struct stat st;
+    if (isatty(2) || (fstat(2, &st) == 0 && (S_ISFIFO(st.st_mode) || S_ISREG(st.st_mode))))
+        return;
+    char base[3000], from[4096], to[4096];
+    ssize_t len = readlink("/proc/self/exe", base, sizeof base - 1);
+    if (len <= 0) return;
+    base[len] = 0;
+    for (int i = 3; i >= 1; --i) {
+        if (i == 1) snprintf(from, sizeof from, "%s.log", base);
+        else snprintf(from, sizeof from, "%s.%d.log", base, i - 1);
+        snprintf(to, sizeof to, "%s.%d.log", base, i);
+        rename(from, to);
+    }
+    snprintf(from, sizeof from, "%s.log", base);
+    if (!freopen(from, "w", stderr)) return;
+    setvbuf(stderr, NULL, _IONBF, 0);
+    if (!isatty(1) && dup2(fileno(stderr), 1) >= 0)
+        setvbuf(stdout, NULL, _IONBF, 0);
+}
+
+/* The Linux side of DkcOpenMenu above: snesmenu/DKCMenu takes this process
+ * over (execv), so whatever started the game keeps tracking it. */
+static int DkcOpenMenu(int argc, char **argv)
+{
+    const char *rl = getenv("RECOMPLAUNCHER"), *menu = getenv("SNESRECOMP_MENU");
+    const char *classic = getenv("SNESRECOMP_CLASSIC");
+    if ((menu && strcmp(menu, "1") == 0) || (classic && strcmp(classic, "1") == 0)) return 0;
+    const int from_rl = rl && strcmp(rl, "1") == 0;
+    const char *rom = NULL;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--launcher") == 0) continue;
+        if (strcmp(argv[i], "--rom") == 0 && i + 1 < argc && from_rl) { rom = argv[++i]; continue; }
+        return 0;
+    }
+    char dir[3000], exe[4096];
+    if (!LinuxExeDir(dir, sizeof dir)) return 0;
+    for (int up = 0;; ++up) {
+        snprintf(exe, sizeof exe, "%s/snesmenu/DKCMenu", dir);
+        if (LinuxExists(exe)) break;
+        char *slash = strrchr(dir, '/');
+        if (!slash || up == 1) return 0;
+        *slash = 0;
+    }
+    if (!from_rl) DkcUpdateCheckOnStart(SNES_GAME_VERSION);
+    setenv("SNESRECOMP_UPDATE_CHECKED", "1", 1);
+    char *args[] = {exe, rom ? "--rom" : NULL, (char *)rom, NULL};
+    execv(exe, args);
+    perror("[menu] could not start the menu; opening the launcher");
+    return 0;
+}
+#endif
+
 /* GLSL presets (assets/shaders) render only on the OpenGL presenter, so make
  * it this title's default. A fresh install starts with no shader: the plain
  * picture costs the GPU almost nothing, while a full-screen CRT preset made
@@ -222,10 +288,13 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #endif
 int main(int argc, char **argv)
 {
-#if defined(_WIN32) && !defined(DKC_CONSOLE)
+#ifdef DKC_LINUX
+    LinuxAbsolutizeSession();   /* before the menu or the host chdirs */
+#endif
+#if (defined(_WIN32) || defined(DKC_LINUX)) && !defined(DKC_CONSOLE)
     DkcRedirectLogsToFile();
 #endif
-#ifdef _WIN32
+#if defined(_WIN32) || defined(DKC_LINUX)
     if (DkcOpenMenu(argc, argv)) return 0;
 #endif
     return snesrecomp_desktop_main(&kGameHost, argc, argv);

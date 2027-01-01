@@ -1,11 +1,12 @@
 /*
- * Donkey Kong Country — optional update check on start (Windows).
+ * Donkey Kong Country — optional update check on start (Windows, Linux).
  *
  * When enabled (the "Check for updates on start" box beside "Skip launcher on
  * boot", saved in update.ini beside the executable), a release build asks
  * GitHub for the
  * latest release of this project and, if it is newer, offers to install it.
- * Accepting hands off to a PowerShell updater that downloads the setup pack,
+ * Accepting hands off to an updater (PowerShell on Windows,
+ * scripts/linux_update.sh on Linux) that downloads the setup pack,
  * copies it over the install without deleting anything (the pack carries no
  * build/, saves, states or settings, so those stay as they are) and reopens
  * the setup program to rebuild the game.

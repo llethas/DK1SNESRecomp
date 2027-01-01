@@ -5,7 +5,7 @@ A native recompilation of **Donkey Kong Country** (USA), built on
 
 <a href="https://recomplauncher.com/game/dk1snesrecomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-Run Donkey Kong Country natively on Windows.
+Run Donkey Kong Country natively on Windows and Linux.
 
 
 
@@ -124,6 +124,43 @@ byte-identical and the new build continues the old save state.
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each release.
 
+## Linux
+
+The setup pack is `donkeykongcountry-<version>-linux-x64.zip` (x86_64, glibc
+2.34 or newer, such as Ubuntu 22.04). Unzip it, run
+`./DonkeyKongCountrySNESRecomp`, pick your ROM and choose **BUILD THE GAME**.
+The menu, updates and saves work as described above, with `/` in place of `\`.
+The first build downloads about 2.5 GB of build tools into
+`~/.local/share/retcomm/`.
+
+Started from RecompLauncher, Recomp Achievements work here too. The launcher
+sets `RL_SESSION` to a Unix socket. The menu does not clear it, and the game
+it starts in `build/` is what connects: it reports that it was opened and lets
+the launcher read the console's memory. Loading a save state makes the rest of
+that session count as Casual. Started any other way, the game does none of
+this, same as on Windows.
+
+It uses these programs from your system: `bash`, `tar`, `unzip` (or a `tar`
+that reads zip files), `curl` or `wget`, and for the file dialogs `zenity` or a
+desktop portal. The updater is `scripts/linux_update.sh`; without a terminal
+program it writes to `update.log`. Started without a terminal, the game writes
+its log beside the executable.
+
+To build from source you also need `cmake`, `ninja`, Python 3, Rust 1.85 or
+newer, and the OpenGL, X11/Wayland and audio development packages that SDL3
+needs. Apply the patches under [Framework patches](#framework-patches), then
+follow [Build](#build). To package a release:
+
+```sh
+# from a tree with no src/gen/ and no recomp/funcs.h
+cmake -S . -B build-setup -DCMAKE_BUILD_TYPE=Release -DSNESRECOMP_SETUP_HOST=ON
+cmake --build build-setup -j
+bash scripts/package_release.sh build-setup
+```
+
+For a release, build inside the downloaded toolchain (`. env.sh`) so the
+programs do not require a newer glibc than the players have.
+
 ## Status
 
 Boots through the Nintendo/Rare logos into the opening intro (Cranky's
@@ -166,6 +203,7 @@ git -C snesrecomp apply ../patches/snesrecomp-zzzz-runahead-between-frames.patch
 git -C snesrecomp apply ../patches/snesrecomp-zzzz-runahead-wai-latch.patch
 git -C snesrecomp apply ../patches/snesrecomp-zzzz-wine-rebuild-log.patch
 git -C snesrecomp apply ../patches/snesrecomp-zzzzz-wine-toolchain-fetch.patch
+git -C snesrecomp apply ../patches/snesrecomp-zzzzzz-linux-setup.patch
 git -C recomp-ui apply ../patches/recomp-ui-host-toggle.patch
 git -C recomp-ui apply ../patches/recomp-ui-x-host-extras.patch
 ```

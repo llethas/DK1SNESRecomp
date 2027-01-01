@@ -12,7 +12,8 @@
   "project": "Donkey Kong Country Recomp",
   "status": "released",
   "targets": [
-    "Windows"
+    "Windows",
+    "Linux"
   ],
   "toolchain": "Snesrecomp",
   "approach": "Static recompilation of the SNES ROM to C with snesrecomp, built into a native Windows program on the player's PC",

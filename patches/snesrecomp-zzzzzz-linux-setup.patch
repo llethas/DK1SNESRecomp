@@ -1,0 +1,23 @@
+--- a/host/snesrecomp_codegen_host.c
++++ b/host/snesrecomp_codegen_host.c
+@@ -1280,6 +1280,11 @@
+     snprintf(cmd, sizeof(cmd),
+              "curl" SNESRECOMP_EXE_SUFFIX
+              " -fsSL --retry 3 --retry-delay 2 -o \"%s\" \"%s\"", dest, url);
++#if !defined(_WIN32)
++    /* Stock Ubuntu desktop has wget but not curl. */
++    if (system("command -v curl >/dev/null 2>&1") != 0)
++        snprintf(cmd, sizeof(cmd), "wget -q --tries=3 -O \"%s\" \"%s\"", dest, url);
++#endif
+     if (builtin_fetch_forced() || !run_cmdline_wait(cmd, &code) || code != 0) {
+ #if defined(_WIN32)
+         char why[300];
+@@ -1464,7 +1469,7 @@
+         "if [ -n \"$0\" ] && [ -f \"$0/env.sh\" ]; then . \"$0/env.sh\"; fi; exec \"$@\"";
+     if (argc_in + 5 > cap_out) return 0;
+     int n = 0;
+-    argv_out[n++] = "/bin/sh";
++    argv_out[n++] = "/bin/bash";  /* env.sh is bash; Ubuntu's sh is dash */
+     argv_out[n++] = "-c";
+     argv_out[n++] = script;
+     argv_out[n++] = g_toolchain_root;   /* $0 -- "" when there is no pack */

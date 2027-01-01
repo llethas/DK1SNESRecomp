@@ -1,18 +1,26 @@
-/* Update check on start. See dkc_update.h. Windows only; other platforms get
- * no-op stubs and no launcher checkbox. */
+/* Update check on start. See dkc_update.h. Windows and Linux; other platforms
+ * get no-op stubs and no launcher checkbox. */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "dkc_update.h"
 
-#if defined(_WIN32)
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <wchar.h>
-#include <windows.h>
 #include <ctype.h>
 #include <SDL3/SDL_messagebox.h>
 
 #define DKC_UPDATE_REPO "mpolizel/DK1SNESRecomp"
+#define DKC_UPDATE_API "https://api.github.com/repos/" DKC_UPDATE_REPO "/releases/latest"
+
+#if defined(_WIN32)
+
+#include <wchar.h>
+#include <windows.h>
+
 #define DKC_UPDATE_ASSET_SUFFIX "-windows-x64.zip"
 
 /* The updater, run by Windows PowerShell 5.1 once the game has exited. The
@@ -181,6 +189,241 @@ static int RunHidden(wchar_t *cmdline, DWORD timeout_ms) {
   CloseHandle(pi.hProcess);
   return code == 0;
 }
+
+static int FetchReleaseJson(char *json, size_t cap) {
+  wchar_t tmp_dir[MAX_PATH], json_path[MAX_PATH], cmd[2048];
+  if (!GetTempPathW(MAX_PATH, tmp_dir)) return 0;
+  swprintf(json_path, MAX_PATH, L"%lsdkc-latest-release.json", tmp_dir);
+  DeleteFileW(json_path);
+  swprintf(cmd, 2048,
+           L"curl.exe -s -L --fail --connect-timeout 3 --max-time 6 "
+           L"-H \"Accept: application/vnd.github+json\" "
+           L"-H \"User-Agent: DonkeyKongCountrySNESRecomp-updater\" -o \"%ls\" "
+           L"https://api.github.com/repos/" L"" DKC_UPDATE_REPO L"/releases/latest",
+           json_path);
+  if (!RunHidden(cmd, 8000)) return 0;
+
+  FILE *f = _wfopen(json_path, L"rb");
+  if (!f) return 0;
+  size_t n = fread(json, 1, cap - 1, f);
+  fclose(f);
+  DeleteFileW(json_path);
+  json[n] = 0;
+  return 1;
+}
+
+static wchar_t s_root[MAX_PATH];
+
+static int FindUpdatableRoot(void) {
+  return FindInstallRoot(s_root, MAX_PATH) &&
+         !PathExists(s_root, L".git");  /* a checkout updates through git */
+}
+
+static void GetSkipped(char *out, size_t cap) {
+  wchar_t path[MAX_PATH], skipped[64] = L"";
+  if (SettingsPath(path, MAX_PATH))
+    GetPrivateProfileStringW(L"Update", L"SkipVersion", L"", skipped, 64, path);
+  if (!WideCharToMultiByte(CP_UTF8, 0, skipped, -1, out, (int)cap, NULL, NULL)) out[0] = 0;
+}
+
+static void SetSkipped(const char *tag) {
+  wchar_t path[MAX_PATH], wtag[64];
+  MultiByteToWideChar(CP_UTF8, 0, tag, -1, wtag, 64);
+  if (SettingsPath(path, MAX_PATH))
+    WritePrivateProfileStringW(L"Update", L"SkipVersion", wtag, path);
+}
+
+static void WarnUpdaterFailed(void) {
+  MessageBoxW(NULL, L"The updater could not be started. The game will run as is.",
+              L"Donkey Kong Country Recomp", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+}
+
+static int StartUpdater(const char *url, const char *tag) {
+  wchar_t tmp_dir[MAX_PATH], script[MAX_PATH], cmd[4096], wurl[1024], wtag[64];
+  if (!GetTempPathW(MAX_PATH, tmp_dir)) return 0;
+  swprintf(script, MAX_PATH, L"%lsdkc-update.ps1", tmp_dir);
+  FILE *f = _wfopen(script, L"wb");
+  if (!f) return 0;
+  fputs(kUpdaterScript, f);
+  fclose(f);
+  MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, 1024);
+  MultiByteToWideChar(CP_UTF8, 0, tag, -1, wtag, 64);
+  swprintf(cmd, 4096,
+           L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\" "
+           L"-Root \"%ls\" -Url \"%ls\" -WaitPid %lu -Version \"%ls\"",
+           script, s_root, wurl, (unsigned long)GetCurrentProcessId(), wtag);
+  STARTUPINFOW si = {sizeof si};
+  PROCESS_INFORMATION pi;
+  if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL,
+                      s_root, &si, &pi))
+    return 0;
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return 1;
+}
+
+#else  /* Linux */
+
+#include "linux_util.h"
+
+#if defined(__aarch64__)
+#define DKC_UPDATE_ASSET_SUFFIX "-linux-arm64.zip"
+#else
+#define DKC_UPDATE_ASSET_SUFFIX "-linux-x64.zip"
+#endif
+
+/* update.ini beside the game, or in build/ when this is the setup program (see
+ * the Windows SettingsPath). */
+static int SettingsPath(char *out, size_t cap) {
+  char dir[3000], game[4096];
+  if (!LinuxExeDir(dir, sizeof dir)) return 0;
+  snprintf(game, sizeof game, "%s/build/DonkeyKongCountrySNESRecomp", dir);
+  return snprintf(out, cap, "%s%s/update.ini", dir, LinuxExists(game) ? "/build" : "") < (int)cap;
+}
+
+/* The [Update] section's "key = value"; out is "" when it is not there. */
+static void IniRead(const char *key, char *out, size_t cap) {
+  char path[4096], line[256];
+  out[0] = 0;
+  if (!SettingsPath(path, sizeof path)) return;
+  FILE *f = fopen(path, "r");
+  if (!f) return;
+  int in = 0;
+  while (fgets(line, sizeof line, f)) {
+    line[strcspn(line, "\r\n")] = 0;
+    char *s = line + strspn(line, " \t");
+    if (*s == '[') { in = strncasecmp(s, "[Update]", 8) == 0; continue; }
+    if (!in || strncasecmp(s, key, strlen(key)) != 0) continue;
+    s += strlen(key);
+    s += strspn(s, " \t");
+    if (*s != '=') continue;
+    s++;
+    s += strspn(s, " \t");
+    size_t n = strlen(s);
+    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t')) n--;
+    snprintf(out, cap, "%.*s", (int)n, s);
+    break;
+  }
+  fclose(f);
+}
+
+/* Rewrites update.ini with the key set, keeping every other line. */
+static void IniWrite(const char *key, const char *value) {
+  char path[4096], old[4096] = "", out[4600];
+  if (!SettingsPath(path, sizeof path)) return;
+  FILE *f = fopen(path, "r");
+  if (f) { old[fread(old, 1, sizeof old - 1, f)] = 0; fclose(f); }
+  size_t n = 0;
+  int in = 0, done = 0;
+  out[0] = 0;
+  for (char *s = old; *s && n < sizeof old;) {
+    size_t len = strcspn(s, "\n");
+    size_t full = len + (s[len] == '\n');
+    const char *t = s + strspn(s, " \t");
+    if (*t == '[') in = strncasecmp(t, "[Update]", 8) == 0;
+    const char *after = t + strlen(key);
+    if (in && strncasecmp(t, key, strlen(key)) == 0 && after[strspn(after, " \t")] == '=') {
+      s += full;  /* the old value: written again below the section header */
+      continue;
+    }
+    n += (size_t)snprintf(out + n, sizeof out - n, "%.*s\n", (int)len - (len && s[len - 1] == '\r'), s);
+    if (in && *t == '[' && !done) {
+      n += (size_t)snprintf(out + n, sizeof out - n, "%s = %s\n", key, value);
+      done = 1;
+    }
+    s += full;
+  }
+  if (!done) snprintf(out + n, sizeof out - n, "[Update]\n%s = %s\n", key, value);
+  f = fopen(path, "w");
+  if (!f) return;
+  fputs(out, f);
+  fclose(f);
+}
+
+int DkcUpdateGetEnabled(void) {
+  char v[16];
+  IniRead("CheckOnStart", v, sizeof v);
+  return !v[0] || atoi(v) != 0;
+}
+
+void DkcUpdateSetEnabled(int enabled) { IniWrite("CheckOnStart", enabled ? "1" : "0"); }
+
+static void GetSkipped(char *out, size_t cap) { IniRead("SkipVersion", out, cap); }
+static void SetSkipped(const char *tag) { IniWrite("SkipVersion", tag); }
+
+static char s_root[3000];
+
+static int PathExists(const char *dir, const char *name) {
+  char p[4096];
+  snprintf(p, sizeof p, "%s/%s", dir, name);
+  return LinuxExists(p);
+}
+
+/* The install root (see the Windows FindInstallRoot), unless it is a git
+ * checkout, which updates through git. */
+static int FindUpdatableRoot(void) {
+  if (!LinuxExeDir(s_root, sizeof s_root)) return 0;
+  for (int up = 0; up < 3; up++) {
+    if (PathExists(s_root, "rom_identity.txt") && PathExists(s_root, "snesrecomp"))
+      return !PathExists(s_root, ".git");
+    char *slash = strrchr(s_root, '/');
+    if (!slash) return 0;
+    *slash = 0;
+  }
+  return 0;
+}
+
+static const char *TempDir(void) {
+  const char *t = getenv("TMPDIR");
+  return t && t[0] ? t : "/tmp";
+}
+
+/* The GitHub API's answer for the latest release, into json. */
+static int FetchReleaseJson(char *json, size_t cap) {
+  char path[1024];
+  snprintf(path, sizeof path, "%s/dkc-latest-release.XXXXXX", TempDir());
+  int fd = mkstemp(path);
+  if (fd < 0) return 0;
+  close(fd);
+  size_t n = 0;
+  if (LinuxDownload(DKC_UPDATE_API, path, 6)) {
+    FILE *f = fopen(path, "rb");
+    if (f) { n = fread(json, 1, cap - 1, f); fclose(f); }
+  }
+  unlink(path);
+  json[n] = 0;
+  return n > 0;
+}
+
+/* scripts/linux_update.sh is the Linux updater (curl/wget, unzip, tar, cp in
+ * place of PowerShell, Expand-Archive and robocopy). It runs from a copy, as
+ * the update replaces the original while it is running. */
+static int StartUpdater(const char *url, const char *tag) {
+  char src[4096], script[1024], pid[24], buf[4096];
+  snprintf(src, sizeof src, "%s/scripts/linux_update.sh", s_root);
+  snprintf(script, sizeof script, "%s/dkc-update.XXXXXX", TempDir());
+  FILE *in = fopen(src, "rb");
+  if (!in) return 0;
+  int fd = mkstemp(script);
+  if (fd < 0) { fclose(in); return 0; }
+  size_t n;
+  int ok = 1;
+  while ((n = fread(buf, 1, sizeof buf, in)) > 0)
+    if (write(fd, buf, n) != (ssize_t)n) ok = 0;
+  fclose(in);
+  close(fd);
+  if (!ok) return 0;
+  snprintf(pid, sizeof pid, "%ld", (long)getpid());
+  char *argv[] = {"bash", script, s_root, (char *)url, pid, (char *)tag, NULL};
+  return LinuxSpawn(argv, s_root, -1) > 0;  /* outlives this process */
+}
+
+static void WarnUpdaterFailed(void) {
+  SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Donkey Kong Country Recomp",
+                           "The updater could not be started. The game will run as is.", NULL);
+}
+
+#endif  /* platform */
 
 /* The string value of the first "key": "..." after from, or 0. */
 static int JsonString(const char *from, const char *key, char *out, size_t cap,
@@ -379,28 +622,10 @@ static long VersionValue(const char *s) {
   return (long)a * 1000000L + (long)b * 1000L + c;
 }
 
-/* Latest release tag and its Windows setup-pack URL from the GitHub API. */
+/* Latest release tag and this platform's setup-pack URL from the GitHub API. */
 static int FetchLatest(char *tag, size_t tag_cap, char *url, size_t url_cap) {
-  wchar_t tmp_dir[MAX_PATH], json_path[MAX_PATH], cmd[2048];
-  if (!GetTempPathW(MAX_PATH, tmp_dir)) return 0;
-  swprintf(json_path, MAX_PATH, L"%lsdkc-latest-release.json", tmp_dir);
-  DeleteFileW(json_path);
-  swprintf(cmd, 2048,
-           L"curl.exe -s -L --fail --connect-timeout 3 --max-time 6 "
-           L"-H \"Accept: application/vnd.github+json\" "
-           L"-H \"User-Agent: DonkeyKongCountrySNESRecomp-updater\" -o \"%ls\" "
-           L"https://api.github.com/repos/" L"" DKC_UPDATE_REPO L"/releases/latest",
-           json_path);
-  if (!RunHidden(cmd, 8000)) return 0;
-
-  FILE *f = _wfopen(json_path, L"rb");
-  if (!f) return 0;
   static char json[262144];
-  size_t n = fread(json, 1, sizeof json - 1, f);
-  fclose(f);
-  DeleteFileW(json_path);
-  json[n] = 0;
-
+  if (!FetchReleaseJson(json, sizeof json)) return 0;
   if (!JsonString(json, "tag_name", tag, tag_cap, NULL)) return 0;
   if (!JsonStringFull(json, "body", s_release_body, sizeof s_release_body))
     s_release_body[0] = 0;
@@ -417,32 +642,7 @@ static int FetchLatest(char *tag, size_t tag_cap, char *url, size_t url_cap) {
   return 0;
 }
 
-static int StartUpdater(const wchar_t *root, const char *url, const char *tag) {
-  wchar_t tmp_dir[MAX_PATH], script[MAX_PATH], cmd[4096], wurl[1024], wtag[64];
-  if (!GetTempPathW(MAX_PATH, tmp_dir)) return 0;
-  swprintf(script, MAX_PATH, L"%lsdkc-update.ps1", tmp_dir);
-  FILE *f = _wfopen(script, L"wb");
-  if (!f) return 0;
-  fputs(kUpdaterScript, f);
-  fclose(f);
-  MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, 1024);
-  MultiByteToWideChar(CP_UTF8, 0, tag, -1, wtag, 64);
-  swprintf(cmd, 4096,
-           L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%ls\" "
-           L"-Root \"%ls\" -Url \"%ls\" -WaitPid %lu -Version \"%ls\"",
-           script, root, wurl, (unsigned long)GetCurrentProcessId(), wtag);
-  STARTUPINFOW si = {sizeof si};
-  PROCESS_INFORMATION pi;
-  if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL,
-                      root, &si, &pi))
-    return 0;
-  CloseHandle(pi.hThread);
-  CloseHandle(pi.hProcess);
-  return 1;
-}
-
 void DkcUpdateCheckOnStart(const char *current_version) {
-  wchar_t root[MAX_PATH];
   char tag[64], url[1024];
   /* A test install can pretend to be older to see the prompt. */
   const char *pretend = getenv("DKC_UPDATE_PRETEND_VERSION");
@@ -464,8 +664,7 @@ void DkcUpdateCheckOnStart(const char *current_version) {
     const char *done = getenv("SNESRECOMP_UPDATE_CHECKED");
     if (done && strcmp(done, "1") == 0) return;
   }
-  if (!FindInstallRoot(root, MAX_PATH)) return;
-  if (PathExists(root, L".git")) return;  /* a checkout updates through git */
+  if (!FindUpdatableRoot()) return;
   if (!FetchLatest(tag, sizeof tag, url, sizeof url)) {
     fprintf(stderr, "[update] no release information (offline?)\n");
     return;
@@ -474,12 +673,9 @@ void DkcUpdateCheckOnStart(const char *current_version) {
   if (VersionValue(tag) <= VersionValue(current_version)) return;
 
   {
-    wchar_t path[MAX_PATH], skipped[64] = L"";
-    wchar_t wtag_skip[64];
-    MultiByteToWideChar(CP_UTF8, 0, tag, -1, wtag_skip, 64);
-    if (SettingsPath(path, MAX_PATH))
-      GetPrivateProfileStringW(L"Update", L"SkipVersion", L"", skipped, 64, path);
-    if (skipped[0] && wcscmp(skipped, wtag_skip) == 0) {
+    char skipped[64];
+    GetSkipped(skipped, sizeof skipped);
+    if (skipped[0] && strcmp(skipped, tag) == 0) {
       fprintf(stderr, "[update] %s was skipped by the player\n", tag);
       return;
     }
@@ -512,24 +708,24 @@ void DkcUpdateCheckOnStart(const char *current_version) {
     "Donkey Kong Country Recomp - update available", text, 3, buttons, NULL};
   int choice = 0;
   if (!SDL_ShowMessageBox(&box, &choice)) {
+#if defined(_WIN32)
     static wchar_t wtext[8192];
     MultiByteToWideChar(CP_UTF8, 0, text, -1, wtext, 8192);
     choice = MessageBoxW(NULL, wtext, L"Donkey Kong Country Recomp - update available",
                          MB_YESNO | MB_ICONINFORMATION | MB_TOPMOST) == IDYES ? 1 : 0;
+#else
+    choice = 0;  /* nobody could be asked */
+#endif
   }
   if (choice == 2) {
-    wchar_t path[MAX_PATH], wtag_skip[64];
-    MultiByteToWideChar(CP_UTF8, 0, tag, -1, wtag_skip, 64);
-    if (SettingsPath(path, MAX_PATH))
-      WritePrivateProfileStringW(L"Update", L"SkipVersion", wtag_skip, path);
+    SetSkipped(tag);
     fprintf(stderr, "[update] the player skipped %s\n", tag);
     return;
   }
   if (choice != 1)
     return;
-  if (!StartUpdater(root, url, tag)) {
-    MessageBoxW(NULL, L"The updater could not be started. The game will run as is.",
-                L"Donkey Kong Country Recomp", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+  if (!StartUpdater(url, tag)) {
+    WarnUpdaterFailed();
     return;
   }
   fprintf(stderr, "[update] updater started for %s; exiting\n", tag);

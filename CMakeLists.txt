@@ -176,13 +176,13 @@ target_include_directories(DonkeyKongCountrySNESRecomp PRIVATE
     ${SNESRECOMP_ROOT}/host
     ${RECOMP_UI_ROOT}/src)
 
-# Windows: the SNES-style menu (menu/), the program a player sees first. It is
+# Windows and Linux: the SNES-style menu (menu/), the program a player sees first. It is
 # built with the setup program and shipped in snesmenu/ -- the player's own
 # rebuild compiles the game only. src/main.c opens it, for --launcher and
 # RecompLauncher too; the launcher above opens only when snesmenu/ is missing
 # or SNESRECOMP_CLASSIC=1 is set (the menu sets it when build tools fail).
-if(WIN32 AND SNESRECOMP_SETUP_HOST)
-    add_executable(DKCMenu WIN32
+if((WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND SNESRECOMP_SETUP_HOST)
+    add_executable(DKCMenu
         menu/menu.c
         menu/stubs.c
         ${SNESRECOMP_ROOT}/runner/src/crc32.c
@@ -192,12 +192,18 @@ if(WIN32 AND SNESRECOMP_SETUP_HOST)
         ${SNESRECOMP_ROOT}/runner/src/sha1.c
         ${SNESRECOMP_ROOT}/runner/src/sha256.c
         ${SNESRECOMP_ROOT}/runner/src/mod_runtime.cpp)
-    set(_menu_rc "${CMAKE_CURRENT_BINARY_DIR}/DKCMenu.rc")
-    file(WRITE "${_menu_rc}.in"
-        "1 ICON \"${CMAKE_SOURCE_DIR}/assets/windows/snes.ico\"\n"
-        "1 24 \"${SNESRECOMP_ROOT}/runner/windows/snesrecomp_utf8.manifest\"\n")
-    configure_file("${_menu_rc}.in" "${_menu_rc}" COPYONLY)
-    target_sources(DKCMenu PRIVATE "${_menu_rc}")
+    if(NOT WIN32)
+        target_link_libraries(DKCMenu PRIVATE m ${CMAKE_DL_LIBS})
+    endif()
+    if(WIN32)
+        set_target_properties(DKCMenu PROPERTIES WIN32_EXECUTABLE TRUE)
+        set(_menu_rc "${CMAKE_CURRENT_BINARY_DIR}/DKCMenu.rc")
+        file(WRITE "${_menu_rc}.in"
+            "1 ICON \"${CMAKE_SOURCE_DIR}/assets/windows/snes.ico\"\n"
+            "1 24 \"${SNESRECOMP_ROOT}/runner/windows/snesrecomp_utf8.manifest\"\n")
+        configure_file("${_menu_rc}.in" "${_menu_rc}" COPYONLY)
+        target_sources(DKCMenu PRIVATE "${_menu_rc}")
+    endif()
     target_include_directories(DKCMenu PRIVATE
         ${CMAKE_SOURCE_DIR}/menu
         ${CMAKE_SOURCE_DIR}/src

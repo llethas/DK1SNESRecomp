@@ -8,6 +8,12 @@
 #include <stdint.h>
 #include "recomp_launcher.h"
 
+#ifdef _WIN32
+#define DKC_EXE_SUFFIX ".exe"
+#else
+#define DKC_EXE_SUFFIX ""
+#endif
+
 typedef struct { Uint8 r, g, b; } Col;
 
 typedef struct AssistRow {      /* one row of ASSIST, kept in cheats.ini */
@@ -70,7 +76,7 @@ static const GameDef g_game = {
 #elif defined(GAME_DKC)
 static const GameDef g_game = {
     "DONKEY KONG COUNTRY", NULL, "DONKEY KONG COUNTRY", "Donkey Kong Country Recomp",
-    "DonkeyKongCountrySNESRecomp.exe", "mpolizel/DK1SNESRecomp", "0.2.6", 0xc946dca0u,
+    "DonkeyKongCountrySNESRecomp" DKC_EXE_SUFFIX, "mpolizel/DK1SNESRecomp", "0.2.6", 0xc946dca0u,
     2, NULL, NULL, "saves/save.srm",
     NULL, NULL, NULL, NULL, 0, NULL, NULL,
     {200, 120, 40}, {104, 56, 16}, {96, 80, 40},
