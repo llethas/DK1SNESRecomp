@@ -205,6 +205,7 @@ git -C snesrecomp apply ../patches/snesrecomp-zzzz-wine-rebuild-log.patch
 git -C snesrecomp apply ../patches/snesrecomp-zzzzz-gpu-warm-up.patch
 git -C snesrecomp apply ../patches/snesrecomp-zzzzz-wine-toolchain-fetch.patch
 git -C snesrecomp apply ../patches/snesrecomp-zzzzzz-linux-setup.patch
+git -C snesrecomp apply ../patches/snesrecomp-zzzzzz-save-during-play.patch
 git -C recomp-ui apply ../patches/recomp-ui-host-toggle.patch
 git -C recomp-ui apply ../patches/recomp-ui-x-host-extras.patch
 ```
@@ -271,6 +272,16 @@ desktop. It downloads with `wget` when there is no `curl`, runs the build tools'
 `env.sh` with bash, and passes over a system Python that cannot read the
 project's TOML files (older than 3.11, without `tomli`), as on Ubuntu 22.04;
 the setup then uses the Python from the downloaded build tools.
+
+`snesrecomp-zzzzzz-save-during-play.patch` writes saves to disk while the game
+runs. The battery save and Autosave's state were written only on a normal exit,
+so a game that was killed, crashed or lost power lost every in-game save of the
+session. `saves/save.srm` is now written within a few seconds of saving in the
+game, off the main thread; `save.srm.bak` is still the save from before the
+session. With Autosave on, a state goes to `saves/autosave.sav` along with it
+and once a minute, and the next start resumes it after such a session. When
+`save.srm` is newer than both, the game starts normally, so an old state no
+longer undoes it.
 
 `snesrecomp-zzzzz-wine-toolchain-fetch.patch` lets the setup get the build
 tools without `curl.exe` and `tar.exe`, which Windows 10 and 11 include and a
