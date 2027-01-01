@@ -3,6 +3,12 @@ project(DonkeyKongCountrySNESRecomp C CXX)
 
 set(CMAKE_C_STANDARD 11)
 
+# Linux: link libGL.so.1, which every desktop has. CMake's default splits it
+# into libGLX and libOpenGL, and a plain Ubuntu does not install libOpenGL.
+if(UNIX AND NOT APPLE)
+    set(OpenGL_GL_PREFERENCE LEGACY)
+endif()
+
 # Release pin for lobby matching. Release builds stamp the VERSION file so two
 # peers can prove they are the same build; everything else stamps "dev".
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" _GAME_VER_RAW)

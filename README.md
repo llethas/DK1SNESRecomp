@@ -266,6 +266,12 @@ game could stop for about a tenth of a second in the middle of play. They, and
 the screen filter in use, are now built and drawn once at start. Adapted from
 the framework's own later change (snesrecomp f4e40283).
 
+`snesrecomp-zzzzzz-linux-setup.patch` makes the setup work on a plain Linux
+desktop. It downloads with `wget` when there is no `curl`, runs the build tools'
+`env.sh` with bash, and passes over a system Python that cannot read the
+project's TOML files (older than 3.11, without `tomli`), as on Ubuntu 22.04;
+the setup then uses the Python from the downloaded build tools.
+
 `snesrecomp-zzzzz-wine-toolchain-fetch.patch` lets the setup get the build
 tools without `curl.exe` and `tar.exe`, which Windows 10 and 11 include and a
 plain Wine prefix does not. When they are missing or fail, the toolchain is

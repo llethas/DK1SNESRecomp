@@ -1,6 +1,30 @@
 --- a/host/snesrecomp_codegen_host.c
 +++ b/host/snesrecomp_codegen_host.c
-@@ -1280,6 +1280,11 @@
+@@ -315,8 +315,22 @@
+     const char* candidates[] = { "python3", "python" };
+ #endif
+     for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+-        if (find_on_path(candidates[i], out, cap))
++        if (find_on_path(candidates[i], out, cap)) {
++#if !defined(_WIN32)
++            /* The generator reads TOML: Python 3.11, or an older one with
++             * tomli. Ubuntu 22.04 has 3.10; passing it over here makes the
++             * setup use the toolchain pack's Python instead of failing. */
++            char cmd[640];
++            snprintf(cmd, sizeof(cmd),
++                     "%s -c 'import sys; sys.version_info >= (3, 11) or "
++                     "__import__(\"tomli\")' >/dev/null 2>&1", candidates[i]);
++            if (system(cmd) != 0) {
++                out[0] = '\0';
++                continue;
++            }
++#endif
+             return 1;
++        }
+     }
+     return 0;
+ }
+@@ -1280,6 +1294,11 @@
      snprintf(cmd, sizeof(cmd),
               "curl" SNESRECOMP_EXE_SUFFIX
               " -fsSL --retry 3 --retry-delay 2 -o \"%s\" \"%s\"", dest, url);
@@ -12,7 +36,7 @@
      if (builtin_fetch_forced() || !run_cmdline_wait(cmd, &code) || code != 0) {
  #if defined(_WIN32)
          char why[300];
-@@ -1464,7 +1469,7 @@
+@@ -1464,7 +1483,7 @@
          "if [ -n \"$0\" ] && [ -f \"$0/env.sh\" ]; then . \"$0/env.sh\"; fi; exec \"$@\"";
      if (argc_in + 5 > cap_out) return 0;
      int n = 0;

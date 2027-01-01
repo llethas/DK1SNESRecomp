@@ -28,6 +28,11 @@
  *   SNESMENU_PICK=<path>                         what a file/folder dialog returns
  *   SNESMENU_SAVE=1                              let the test write the ini files */
 #ifdef _WIN32
+#define MENU_OS "WINDOWS"
+#else
+#define MENU_OS "LINUX"
+#endif
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
@@ -2573,7 +2578,7 @@ static void DrawMenu(Uint64 frame)
         TextFit(gname, 480, 212, 2, kWhite, 36);
         Text(v, 1192 - TextW(v, 2), 212, 2, kGold);
         Wrap("A NATIVE PC PORT OF THE SNES GAME, BY MPOLIZEL. THE GAME'S OWN CODE WAS TURNED INTO C "
-             "AND IS BUILT FOR WINDOWS FROM YOUR ROM, WITH NEW OPTIONS, EXTRAS AND THIS MENU. "
+             "AND IS BUILT FOR " MENU_OS " FROM YOUR ROM, WITH NEW OPTIONS, EXTRAS AND THIS MENU. "
              "NO GAME DATA COMES WITH IT.", 480, 248, 44, 2, kSoft, 24, 5);
         Text("FRAMEWORK: SNESRECOMP BY MSTAN", 480, 376, 2, kDim);
         int r = s_focus_right ? s_row : -1;
