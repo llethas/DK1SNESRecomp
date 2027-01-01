@@ -25,10 +25,11 @@ and that AI time is paid. If you enjoy playing it, a coffee at
 **[buymeacoffee.com/mpolizel](https://buymeacoffee.com/mpolizel)** keeps the AI running so **more SNES
 games can be ported to native Recomp**. Any amount helps, and thank you!
 
-## Download (ready-to-run Windows build)
+## Download (ready-to-run builds)
 
 Get the latest `donkeykongcountry-<version>-windows-x64.zip` from the
 [Releases page](https://github.com/mpolizel/DK1SNESRecomp/releases/latest).
+On Linux, get `donkeykongcountry-<version>-linux-x64.zip` and see [Linux](#linux).
 
 The zip is a **setup pack**: it contains the launcher, the recompiler and this
 source tree (with the framework patches already applied), but no game data.

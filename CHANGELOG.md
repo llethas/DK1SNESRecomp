@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.9 — 2027-01-01
+
+The game runs natively on Linux (x86_64), with its own setup pack. The menu,
+the updates, the saves and the filters work as on Windows. Linux support by
+llethas.
+
+Nothing changes on Windows. Your settings, saves and save states are kept.
+
 ## 0.2.8 — 2027-01-01
 
 In-game saves are now written to disk a few seconds after you save. They were
